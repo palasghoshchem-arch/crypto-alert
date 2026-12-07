@@ -1,10 +1,12 @@
 import os
+import time
 import requests
 
 COINS = ["BTC", "ETH", "BNB", "SOL", "XRP", "ADA", "DOGE", "AVAX", "LINK", "DOT",
          "LTC", "TRX", "ATOM", "NEAR", "UNI", "APT", "ARB", "OP", "SUI", "INJ"]
 N = 20                # range koto candle er
 INTERVAL = "15m"
+CANDLE_MS = 15 * 60 * 1000
 WINDOW_MS = 20 * 60 * 1000
 CHASED_PCT = 0.5      # breakout level theke 0.5% er beshi upore hole skip
 REWARD_R = 2          # target = 2R
@@ -15,7 +17,9 @@ EXIT_WARNING = False  # True korle breakdown warning-o ashbe
 
 TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHAT = os.environ["TELEGRAM_CHAT_ID"]
-BASE = "https://data-api.binance.vision/api/v3"
+
+# India account hole eta, global Delta hole: https://api.delta.exchange/v2
+BASE = "https://api.india.delta.exchange/v2"
 
 
 def send(text):
@@ -39,14 +43,31 @@ def ema(vals, p):
     return e
 
 
-def check(coin, now_ms):
+def get_candles(coin, now_ms):
+    end = int(time.time())
+    start = end - 150 * 15 * 60
     r = requests.get(
-        BASE + "/klines",
-        params={"symbol": coin + "USDT", "interval": INTERVAL, "limit": 150},
+        BASE + "/history/candles",
+        params={"symbol": coin + "USD", "resolution": INTERVAL,
+                "start": start, "end": end},
         timeout=20,
     )
     r.raise_for_status()
-    k = r.json()[:-1]  # cholte thaka candle bad
+    res = sorted(r.json()["result"], key=lambda c: c["time"])
+    out = []
+    for c in res:
+        t = c["time"] * 1000
+        close_t = t + CANDLE_MS - 1
+        if close_t < now_ms:  # sudhu closed candle
+            out.append([t, c["open"], c["high"], c["low"], c["close"],
+                        c["volume"], close_t])
+    return out
+
+
+def check(coin, now_ms):
+    k = get_candles(coin, now_ms)
+    if len(k) < N + 2:
+        return None
     last, prev = k[-1], k[-2]
 
     def rng(i):
@@ -91,7 +112,7 @@ def check(coin, now_ms):
         if stop_pct > WIDE_STOP_PCT:
             warn = f"\n⚠️ Stop onek door ({stop_pct:.1f}%), choto size nao"
         return (
-            f"🟢 BUY signal: {coin}/USDT ({INTERVAL} breakout)\n"
+            f"🟢 BUY signal: {coin}USD ({INTERVAL} breakout)\n"
             f"Entry: {fmt(entry)}\n"
             f"Stop-loss: {fmt(stop)} (-{stop_pct:.2f}%)\n"
             f"Target: {fmt(target)} (+{stop_pct * REWARD_R:.2f}%)\n"
@@ -103,7 +124,7 @@ def check(coin, now_ms):
     # EXIT warning (optional)
     if EXIT_WARNING and close_last < lo_last and close_prev >= lo_prev:
         return (
-            f"🔴 EXIT warning: {coin}/USDT ({INTERVAL})\n"
+            f"🔴 EXIT warning: {coin}USD ({INTERVAL})\n"
             f"Price {N}-candle low ({fmt(lo_last)}) er niche close korlo.\n"
             f"Tumi {coin} kine thakle sell/stop check koro."
         )
@@ -112,8 +133,8 @@ def check(coin, now_ms):
 
 def main():
     if os.environ.get("EVENT") == "workflow_dispatch":
-        send("✅ Crypto alert bot chalu ache (trend filter ON). Breakout hole ekhane message ashbe.")
-    now_ms = int(requests.get(BASE + "/time", timeout=20).json()["serverTime"])
+        send("✅ Crypto alert bot chalu ache (Delta data, trend filter ON). Breakout hole ekhane message ashbe.")
+    now_ms = int(time.time() * 1000)
     for coin in COINS:
         try:
             msg = check(coin, now_ms)
